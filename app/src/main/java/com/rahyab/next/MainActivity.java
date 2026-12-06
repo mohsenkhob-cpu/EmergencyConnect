@@ -208,6 +208,10 @@ public class MainActivity extends Activity {
     };
     private String pendingSingBoxJson;
     private static final int REQUEST_OPENVPN_FILE = 4108;
+    private static final int REQUEST_PROTON_FILES = 4130;
+    private static final String PROTON_FILES = "proton_openvpn_profiles";
+    private String pendingProtonUser, pendingProtonPassword;
+
     private ArrayList<String> pendingOpenVpnProfiles;
     private boolean pendingOpenVpnFile;
     private Button singBoxConnectButton;
@@ -986,6 +990,13 @@ public class MainActivity extends Activity {
         disconnectParams.topMargin = dp(10);
         page.addView(disconnectButton, disconnectParams);
         disconnectButton.setOnClickListener(v -> stopFromScreen());
+
+        Button protonButton = new Button(this);
+        protonButton.setText("اتصال Proton");
+        protonButton.setAllCaps(false);
+        page.addView(protonButton, new LinearLayout.LayoutParams(-1, dp(52)));
+        protonButton.setOnClickListener(v -> showProtonPanel());
+
         nextEngineButton = new Button(this);
         nextEngineButton.setText("آزمون موتور بعدی");
         nextEngineButton.setAllCaps(false);
@@ -1653,8 +1664,146 @@ public class MainActivity extends Activity {
         startActivityForResult(intent, REQUEST_SINGBOX_PROFILE);
     }
 
+    private ArrayList<String> loadProtonProfiles() {
+        ArrayList<String> profiles = new ArrayList<>();
+        try {
+            JSONArray saved = new JSONArray(getPreferences(MODE_PRIVATE).getString(PROTON_FILES, "[]"));
+            for (int i = 0; i < saved.length(); i++) profiles.add(saved.getString(i));
+        } catch (org.json.JSONException ignored) { }
+        return profiles;
+    }
+
+    private void showProtonPanel() {
+        ArrayList<String> profiles = loadProtonProfiles();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20),dp(8),dp(20),dp(10));
+        TextView help = new TextView(this);
+        help.setText("فایل رسمی OpenVPN اندروید Proton را یک‌بار وارد کنید. برای اتصال، نام کاربری و رمز مخصوص OpenVPN را وارد کنید؛ رمز حساب Proton یا کد پیامک نیست.");
+        form.addView(help);
+        TextView count = new TextView(this);
+        count.setText("فایل‌های آماده: " + profiles.size());
+        form.addView(count);
+        Button importButton = new Button(this);
+        importButton.setText("افزودن فایل رسمی (.ovpn)");
+        form.addView(importButton);
+        Button guide = new Button(this);
+        guide.setText("راهنمای دانلود از Proton");
+        form.addView(guide);
+        android.widget.EditText username = new android.widget.EditText(this);
+        username.setHint("نام کاربری OpenVPN");
+        username.setSingleLine(true);
+        username.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        username.setSaveEnabled(false);
+        username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        form.addView(username);
+        android.widget.EditText password = new android.widget.EditText(this);
+        password.setHint("رمز OpenVPN");
+        password.setSingleLine(true);
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        form.addView(password);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("اتصال Proton")
+                .setView(form)
+                .setNegativeButton("بستن", null)
+                .setNeutralButton("پاک کردن فایل‌ها", null)
+                .setPositiveButton("اتصال", null)
+                .create();
+        dialog.setOnDismissListener(d -> { username.getText().clear(); password.getText().clear(); });
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        importButton.setOnClickListener(v -> {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            try { startActivityForResult(picker, REQUEST_PROTON_FILES); dialog.dismiss(); }
+            catch (RuntimeException ignored) { help.setText("فایل‌خوان گوشی در دسترس نیست."); }
+        });
+        guide.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://protonvpn.com/support/android-vpn-setup")));
+                dialog.dismiss();
+            } catch (RuntimeException ignored) { help.setText("مرورگر گوشی در دسترس نیست."); }
+        });
+        dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            if (profiles.isEmpty()) return;
+            new android.app.AlertDialog.Builder(this).setMessage("فایل‌های واردشده از فیلتر محسن پاک شوند؟")
+                .setNegativeButton("نه", null).setPositiveButton("پاک کن", (d,w) -> {
+                    getPreferences(MODE_PRIVATE).edit().remove(PROTON_FILES).apply();
+                    profiles.clear(); count.setText("فایل‌های آماده: ۰");
+                }).show();
+        });
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String u = username.getText().toString().trim();
+            String p = password.getText().toString();
+            if (profiles.isEmpty()) { help.setText("اول دست‌کم یک فایل رسمی Proton وارد کن."); return; }
+            if (!u.matches("[!-~]{1,256}") || !p.matches("[!-~]{1,256}")) {
+                help.setText("نام کاربری و رمز مخصوص OpenVPN را وارد کن؛ ایمیل، رمز حساب و کد ورود نباشد."); return;
+            }
+            if (smartBusy || quickConnect || wireGuardStopPending || disconnectButton.isEnabled()) {
+                help.setText("اول اتصال فعلی را قطع کن، بعد دوباره بزن."); return;
+            }
+            pendingProtonUser = u;
+            pendingProtonPassword = p;
+            pendingOpenVpnProfiles = new ArrayList<>(profiles);
+            pendingOpenVpnFile = true;
+            dialog.dismiss();
+            Intent permission = VpnService.prepare(this);
+            if (permission == null) startOpenVpnService();
+            else startActivityForResult(permission, REQUEST_OPENVPN_VPN_PERMISSION);
+        });
+    }
+
+    private void importProtonProfiles(Intent data) {
+        ArrayList<Uri> uris = new ArrayList<>();
+        android.content.ClipData clip = data.getClipData();
+        if (clip == null && data.getData() != null) uris.add(data.getData());
+        if (clip != null) for (int i=0; i<Math.min(clip.getItemCount(), 12); i++)
+            uris.add(clip.getItemAt(i).getUri());
+        worker.execute(() -> {
+            ArrayList<String> existing = loadProtonProfiles();
+            int oldSize = existing.size();
+            int limit = ir.emergencyconnect.engine.ProtonProfile.MAX_PROFILES;
+            for (Uri uri : uris) {
+                if (existing.size() >= limit) break;
+                if (uri == null) continue;
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) continue;
+                    java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                    byte[] buffer = new byte[4096];
+                    for (int read; (read = input.read(buffer)) != -1;) {
+                        if (bytes.size() + read > ir.emergencyconnect.engine.ProtonProfile.MAX_BYTES)
+                            throw new java.io.IOException("Profile too large");
+                        bytes.write(buffer,0,read);
+                    }
+                    String profile = ir.emergencyconnect.engine.ProtonProfile.verified(
+                            new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+                    if (!existing.contains(profile)) existing.add(profile);
+                } catch (Exception ignored) { /* Unverified files never receive credentials. */ }
+            }
+            int added = existing.size() - oldSize;
+            if (added > 0) getPreferences(MODE_PRIVATE).edit().putString(PROTON_FILES, new JSONArray(existing).toString()).apply();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                String message = added > 0 ? added + " فایل Proton اضافه شد."
+                        : oldSize >= limit ? "حداکثر ۴ فایل جا می‌شود." : "فایل تازه‌ای اضافه نشد؛ فایل رسمی و غیرتکراری Proton انتخاب کن.";
+                android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+                showProtonPanel();
+            });
+        });
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PROTON_FILES) {
+            if (resultCode == RESULT_OK && data != null) importProtonProfiles(data);
+            return;
+        }
+
         if (requestCode == REQUEST_QUICK_PERMISSION) {
             if (resultCode == RESULT_OK) startQuickConnection();
             return;
@@ -1676,6 +1825,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQUEST_OPENVPN_VPN_PERMISSION && resultCode != RESULT_OK) {
+            pendingProtonUser = pendingProtonPassword = null;
             pendingOpenVpnProfiles = null;
             if (discoveryButton != null) discoveryButton.setEnabled(true);
             if (disconnectButton != null) disconnectButton.setEnabled(false);
@@ -2568,6 +2718,10 @@ public class MainActivity extends Activity {
     }
 
     private void startOpenVpnService() {
+        final String protonUser = pendingProtonUser, protonPassword = pendingProtonPassword;
+        pendingProtonUser = pendingProtonPassword = null;
+        final boolean proton = protonUser != null && protonPassword != null;
+
         getPreferences(MODE_PRIVATE).edit().putString("selected_engine", "OpenVPN").apply();
         if (pendingOpenVpnProfiles == null || pendingOpenVpnProfiles.isEmpty()) {
             setStatus("فهرست سرورها آماده نیست؛ دوباره اتصال هوشمند را بزنید");
@@ -2594,6 +2748,7 @@ public class MainActivity extends Activity {
                 String requestId = "rah-" + System.currentTimeMillis();
                 service.putStringArrayListExtra(RahYabVpnService.EXTRA_PROFILES, launchProfiles);
                 service.putExtra(RahYabVpnService.EXTRA_FILE_ONLY, fileOnly);
+                service.putExtra(RahYabVpnService.EXTRA_PROTON, proton);
                 service.putExtra(RahYabVpnService.EXTRA_REQUEST_ID, requestId);
                 try {
                     // Start a fresh diagnostic attempt so old service/JNI events
@@ -2606,6 +2761,7 @@ public class MainActivity extends Activity {
                             .putString("request_id", requestId)
                             .putLong("created_at_ms", System.currentTimeMillis())
                             .putBoolean("file_only", fileOnly)
+                            .putBoolean("proton", proton)
                             .putString("profiles_json", pendingJson.toString())
                             .commit();
                     diagnostics.edit()
@@ -2659,9 +2815,11 @@ public class MainActivity extends Activity {
                     diagnostics.edit()
                             .putString("service_start_dispatch", "startService from visible Activity")
                             .commit();
+                    if (proton) RahYabVpnService.stageProtonLogin(requestId, protonUser, protonPassword);
                     startService(service);
                     setStatus("درخواست شروع سرویس ارسال شد؛ منتظر ثبت onStartCommand هستیم…");
                 } catch (RuntimeException error) {
+                    if (proton) RahYabVpnService.clearPendingProtonLogin();
                     discoveryButton.setEnabled(true);
                     disconnectButton.setEnabled(false);
                     setStatus("شروع سرویس OpenVPN ناموفق بود: " + safeMessage(error));
@@ -2817,6 +2975,8 @@ public class MainActivity extends Activity {
     }
 
     private void disconnectAllEngines() {
+        pendingProtonUser = pendingProtonPassword = null;
+        RahYabVpnService.clearPendingProtonLogin();
         pendingXrayConfig = null;
         if (xrayTrialCount > 0) {
             clearXrayTrials();

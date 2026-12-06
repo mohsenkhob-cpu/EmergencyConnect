@@ -58,7 +58,7 @@ jobs:
           fi
           echo "Require exact native commit: $REQUIRE_EXACT_SHA"
           for attempt in $(seq 1 120); do
-            RUN_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/openvpn-native-ci.yml/runs?branch=rahyab-next&per_page=30")"
+            RUN_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/openvpn-native-ci.yml/runs?branch=filter-mohsen-separate&per_page=30")"
             if [ "$REQUIRE_EXACT_SHA" = true ]; then
               MATCH="$(printf '%s' "$RUN_JSON" | jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.created_at) | last // empty')"
             else
@@ -234,7 +234,7 @@ jobs:
             test -s "app/src/main/jniLibs/arm64-v8a/$LIB"
           done
       - name: Build debug APK
-        run: gradle --no-daemon -PciVersionCode=37 testDebugUnitTest assembleDebug
+        run: gradle --no-daemon -PciVersionCode=38 testDebugUnitTest assembleDebug
       - name: Verify APK signature, package, ABI, alignment and checksum
         run: |
           set -euo pipefail
@@ -252,7 +252,7 @@ jobs:
             unzip -l "$APK" | awk -v name="assets/engine-notices/$NOTICE" '$NF == name {found=1} END {exit !found}'
           done
           "$TOOLS/zipalign" -c -v 4 "$APK"
-          "$TOOLS/aapt" dump badging "$APK" | grep -F "package: name='com.mohsen.filter.separate' versionCode='37' versionName='1.0.36'"
+          "$TOOLS/aapt" dump badging "$APK" | grep -F "package: name='com.mohsen.filter.separate' versionCode='38' versionName='1.0.37'"
           "$TOOLS/aapt" dump badging "$APK" | grep -F "native-code: 'arm64-v8a'"
           {
             echo "APK bytes: $(stat -c%s "$APK")"

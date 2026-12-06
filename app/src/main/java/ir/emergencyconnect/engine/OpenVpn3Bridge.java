@@ -32,6 +32,17 @@ public final class OpenVpn3Bridge {
     private static native String nativeCryptoSelfTest();
     private static native String nativeValidateProfile(String profile);
     private static native String nativeStartSession(String profile);
+    private static native String nativeStartProtonSession(String profile, String username, String password);
+
+    static String startProtonSession(String profile, String username, String password) {
+        if (!LIBRARY_LOADED || !SESSION_API_READY) return "هستهٔ OpenVPN در دسترس نیست.";
+        try {
+            return nativeStartProtonSession(ProtonProfile.verified(profile), username, password);
+        } catch (Exception | LinkageError rejected) {
+            return "فایل یا رابط امن Proton تأیید نشد.";
+        }
+    }
+
     private static native void nativeStopSession();
     private static native long[] nativeTunnelBytes();
 

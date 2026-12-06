@@ -453,8 +453,10 @@ class RahYabOpenVPNClient final : public openvpn::ClientAPI::OpenVPNClient {
         env->DeleteLocalRef(service);
     }
 
+    bool credential_session = false;
+
     void event(const openvpn::ClientAPI::Event &event) override {
-        reportDiagnostic(event.name, event.info, event.error, event.fatal);
+        reportDiagnostic(event.name, credential_session ? "" : event.info, event.error, event.fatal);
     }
 
     void acc_event(
@@ -463,6 +465,7 @@ class RahYabOpenVPNClient final : public openvpn::ClientAPI::OpenVPNClient {
     }
 
     void log(const openvpn::ClientAPI::LogInfo &entry) override {
+        if (credential_session) return;
         // Forward only transport/handshake diagnostics. Never forward raw
         // credentials, profile text, certificates, or private-key material.
         std::string line = entry.text;
@@ -653,9 +656,8 @@ Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeValidateProfile(
     }
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession(
-        JNIEnv *env, jclass, jstring profile) {
+static jstring start_session(JNIEnv *env, jstring profile, jstring username, jstring password) {
+    const bool authenticated = username != nullptr && password != nullptr;
     if (!profile) return to_java_string(env, "فایل تنظیمات خالی است.");
     const char *chars = env->GetStringUTFChars(profile, nullptr);
     if (!chars) return to_java_string(env, "خواندن فایل تنظیمات ناموفق بود.");
@@ -686,15 +688,35 @@ Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession(
     try {
         auto session = std::make_shared<NativeSession>();
         session->client = std::make_shared<RahYabOpenVPNClient>();
+        session->client->credential_session = authenticated;
         openvpn::ClientAPI::Config config;
         config.content = content;
         const auto evaluated = session->client->eval_config(config);
         if (evaluated.error)
-            return to_java_string(env, std::string("پروفایل رد شد: ") + evaluated.message);
-        if (!evaluated.autologin || evaluated.externalPki ||
+            return to_java_string(env, authenticated ? "هسته فایل Proton را نپذیرفت."
+                    : std::string("پروفایل رد شد: ") + evaluated.message);
+        if (evaluated.autologin == authenticated || evaluated.externalPki ||
             evaluated.privateKeyPasswordRequired || !evaluated.staticChallenge.empty()) {
-            return to_java_string(env,
-                    "این نسخه فقط پروفایل‌های ورود خودکار بدون چالش و کلید رمزدار را می‌پذیرد.");
+            return to_java_string(env, "روش احراز هویت با این پروفایل سازگار نیست.");
+        }
+        if (authenticated) {
+            const char *u = env->GetStringUTFChars(username, nullptr);
+            if (!u) return nullptr;
+            const char *p = env->GetStringUTFChars(password, nullptr);
+            if (!p) { env->ReleaseStringUTFChars(username, u); return nullptr; }
+            openvpn::ClientAPI::ProvideCreds creds;
+            creds.username.assign(u);
+            creds.password.assign(p);
+            env->ReleaseStringUTFChars(password, p);
+            env->ReleaseStringUTFChars(username, u);
+            if (creds.username.empty() || creds.password.empty() ||
+                creds.username.size() > 256 || creds.password.size() > 256)
+                return to_java_string(env, "نام کاربری یا رمز مخصوص OpenVPN معتبر نیست.");
+            const auto credential_result = session->client->provide_creds(creds);
+            std::fill(creds.password.begin(), creds.password.end(), '\0');
+            std::fill(creds.username.begin(), creds.username.end(), '\0');
+            if (credential_result.error)
+                return to_java_string(env, "هسته اطلاعات ورود به Proton را نپذیرفت.");
         }
 
         {
@@ -710,7 +732,7 @@ Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession(
                     client->reportDiagnostic("NATIVE_CONNECT_BEGIN",
                             "OpenVPN 3 connect() worker entered.", false, false);
                     const auto result = client->connect();
-                    std::string detail = result.message;
+                    std::string detail = client->credential_session ? "" : result.message;
                     if (detail.empty()) {
                         detail = result.error
                                 ? "OpenVPN connect() returned an error without a message."
@@ -720,7 +742,7 @@ Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession(
                     client->reportDiagnostic("NATIVE_CONNECT_RESULT", detail,
                             result.error, false);
                 } catch (const std::exception &e) {
-                    std::string detail = e.what() ? e.what() : "std::exception without message";
+                    std::string detail = !client->credential_session && e.what() ? e.what() : "OpenVPN worker exception";
                     if (detail.size() > 1200) detail.resize(1200);
                     client->reportDiagnostic("NATIVE_CONNECT_EXCEPTION", detail, true, true);
                 } catch (...) {
@@ -736,10 +758,22 @@ Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession(
         }
         return to_java_string(env, "درخواست اتصال به هسته OpenVPN 3 تحویل شد؛ وضعیت نهایی از رویدادهای موتور مشخص می‌شود.");
     } catch (const std::exception &e) {
-        return to_java_string(env, std::string("شروع نشست ناموفق بود: ") + e.what());
+        return to_java_string(env, authenticated ? "شروع نشست Proton ناموفق بود." : std::string("شروع نشست ناموفق بود: ") + e.what());
     } catch (...) {
         return to_java_string(env, "شروع نشست با خطای ناشناخته روبه‌رو شد.");
     }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession(
+        JNIEnv *env, jclass, jstring profile) {
+    return start_session(env, profile, nullptr, nullptr);
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartProtonSession(
+        JNIEnv *env, jclass, jstring profile, jstring username, jstring password) {
+    if (!username || !password) return to_java_string(env, "اطلاعات ورود Proton موجود نیست.");
+    return start_session(env, profile, username, password);
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL

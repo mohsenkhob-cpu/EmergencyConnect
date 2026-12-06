@@ -37,6 +37,38 @@ public final class RahYabVpnService extends VpnService {
     public static final String EXTRA_PROFILE = "ir.emergencyconnect.engine.PROFILE";
     public static final String EXTRA_FILE_ONLY = "ir.emergencyconnect.engine.FILE_ONLY";
     private volatile boolean fileOnly;
+    public static final String EXTRA_PROTON = "use_proton_credentials";
+    private static final class ProtonLogin {
+        final String request, user, password;
+        final long created = android.os.SystemClock.elapsedRealtime();
+        ProtonLogin(String request, String user, String password) {
+            this.request = request; this.user = user; this.password = password;
+        }
+    }
+    private static final java.util.concurrent.atomic.AtomicReference<ProtonLogin> PROTON_PENDING =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    public static void stageProtonLogin(String request, String user, String password) {
+        ProtonLogin login = new ProtonLogin(request, user, password);
+        PROTON_PENDING.set(login);
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                () -> PROTON_PENDING.compareAndSet(login, null), 15000L);
+    }
+    public static void clearPendingProtonLogin() { PROTON_PENDING.set(null); }
+    private static ProtonLogin claimProtonLogin(String request) {
+        ProtonLogin login = PROTON_PENDING.get();
+        if (login == null || !login.request.equals(request)
+                || android.os.SystemClock.elapsedRealtime() - login.created > 15000L)
+            return null;
+        return PROTON_PENDING.compareAndSet(login, null) ? login : null;
+    }
+    private volatile ProtonLogin protonLogin;
+    private volatile boolean protonAuthFailed;
+    private String startCandidate(String profile) {
+        ProtonLogin login = protonLogin;
+        return login == null ? OpenVpn3Bridge.startSession(profile)
+                : OpenVpn3Bridge.startProtonSession(profile, login.user, login.password);
+    }
+
     public static final String EXTRA_PROFILES = "ir.emergencyconnect.engine.PROFILES";
     public static final String EXTRA_REQUEST_ID = "ir.emergencyconnect.engine.REQUEST_ID";
     private static final String PENDING_START_PREFS = "rah_yab_pending_start";
@@ -225,7 +257,11 @@ public final class RahYabVpnService extends VpnService {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_STOP.equals(action)) stopRequested.set(true);
+        if (ACTION_STOP.equals(action)) {
+            stopRequested.set(true);
+            clearPendingProtonLogin();
+            protonLogin = null;
+        }
         String requestId = intent == null ? null : intent.getStringExtra(EXTRA_REQUEST_ID);
         android.content.SharedPreferences entryDiagnostics =
                 getSharedPreferences("rah_yab_diagnostics", MODE_PRIVATE);
@@ -361,6 +397,13 @@ public final class RahYabVpnService extends VpnService {
                     .putString("session_start_result", "درخواست شروع نشست در حال آماده‌سازی است…")
                     .apply();
             fileOnly = intent.getBooleanExtra(EXTRA_FILE_ONLY, false);
+            final boolean proton = intent.getBooleanExtra(EXTRA_PROTON, false);
+            final ProtonLogin submitted = proton ? claimProtonLogin(requestId) : null;
+            if (proton && (submitted == null || !fileOnly)) {
+                finishFailedSearch("برای اتصال دوباره، نام کاربری و رمز OpenVPN را در بخش Proton وارد کنید.");
+                return START_NOT_STICKY;
+            }
+
             final String profile = intent.getStringExtra(EXTRA_PROFILE);
             final ArrayList<String> profiles = intent.getStringArrayListExtra(EXTRA_PROFILES);
             if ((profile == null || profile.trim().isEmpty())
@@ -397,8 +440,14 @@ public final class RahYabVpnService extends VpnService {
                     synchronized (triedServerEndpoints) { triedServerEndpoints.clear(); }
                     searchNetworkHandle = activePhysicalNetworkHandle();
                     searchTransport = RecentRelayStore.physicalTransport(this);
-                    prioritizeRecentRelay(profiles);
-                    runAutoSearch(profiles, 0, startId);
+                    if (!proton) prioritizeRecentRelay(profiles);
+                    protonLogin = submitted;
+                    protonAuthFailed = false;
+                    try {
+                        runAutoSearch(profiles, 0, startId);
+                    } finally {
+                        protonLogin = null;
+                    }
                 } else {
                     startSingleProfile(profile);
                 }
@@ -471,7 +520,8 @@ public final class RahYabVpnService extends VpnService {
                         : "IP خروجی پیش از تونل ثبت شد");
 
 
-        long attemptTimeout = fileOnly ? MANUAL_ATTEMPT_TIMEOUT_SECONDS : AUTO_ATTEMPT_TIMEOUT_SECONDS;
+        final boolean proton = protonLogin != null;
+        long attemptTimeout = fileOnly && !proton ? MANUAL_ATTEMPT_TIMEOUT_SECONDS : AUTO_ATTEMPT_TIMEOUT_SECONDS;
         String fileFailure = "موتور OpenVPN نتوانست اتصال را شروع کند.";
         for (int offset = 0; offset < candidatesToMeasure; offset++) {
             int i = (begin + offset) % count;
@@ -486,7 +536,7 @@ public final class RahYabVpnService extends VpnService {
             attemptConnected = false;
             String progress = "در حال آزمایش سرور " + (offset + 1) + " از "
                     + candidatesToMeasure + (endpoint.isEmpty() ? "" : " — " + endpoint)
-                    + (fileOnly ? "؛ انتظار برای اتصال تا ۶۰ ثانیه" : "؛ بررسی اتصال و کیفیت");
+                    + (fileOnly && !proton ? "؛ انتظار برای اتصال تا ۶۰ ثانیه" : "؛ بررسی اتصال و کیفیت");
             updateStatus(progress);
             setServerTestStatus(endpoint, "testing");
             setLampState("searching");
@@ -513,7 +563,7 @@ public final class RahYabVpnService extends VpnService {
                 }
                 stopNativeSession();
                 attemptSignal = signal;
-                result = OpenVpn3Bridge.startSession(profile);
+                result = startCandidate(profile);
             }
             boolean accepted = result != null
                     && result.startsWith("درخواست اتصال به هسته OpenVPN 3 تحویل شد");
@@ -571,6 +621,10 @@ public final class RahYabVpnService extends VpnService {
                                 + " با درخواست توقف یا خروج سرویس لغو شد؛ نتیجه شبکه‌ای برای این سرور ثبت نشد");
                 return;
             }
+            if (proton && protonAuthFailed) {
+                finishFailedSearch("ورود Proton رد شد. نام کاربری و رمز مخصوص OpenVPN این حساب را بررسی کنید.");
+                return;
+            }
             appendAutoHistory("AUTO_ATTEMPT_RESULT",
                     "سرور " + endpoint + "؛ پروتکل " + profileProtocol(profile)
                             + "؛ نتیجه " + attemptOutcome
@@ -582,7 +636,7 @@ public final class RahYabVpnService extends VpnService {
                         ? "تونل OpenVPN ساخته شد، اما آزمون عبور پایدار اینترنت ناموفق بود."
                         : callbackReceived
                         ? "موتور OpenVPN پیش از ساخت تونل متوقف شد؛ جزئیات در گزارش موتور است."
-                        : "مهلت ۶۰ ثانیه‌ای اتصال OpenVPN تمام شد؛ تونل ساخته نشد.";
+                        : "مهلت اتصال OpenVPN تمام شد؛ تونل ساخته نشد.";
             }
             if (attemptConnected) {
                 updateStatus("تونل برقرار شد؛ بررسی عبور اینترنت و اندازه‌گیری تأخیر…");
@@ -1674,6 +1728,7 @@ public final class RahYabVpnService extends VpnService {
                 replay.putExtra(EXTRA_REQUEST_ID, requestId);
                 replay.putStringArrayListExtra(EXTRA_PROFILES, profiles);
                 replay.putExtra(EXTRA_FILE_ONLY, pending.getBoolean("file_only", false));
+                replay.putExtra(EXTRA_PROTON, pending.getBoolean("proton", false));
                 diagnosticsNow.edit()
                         .putString("service_start_recovery", "onCreate delayed replay; explicit request still valid")
                         .putString("service_start_recovery_request_id", requestId)
@@ -2074,6 +2129,7 @@ public final class RahYabVpnService extends VpnService {
         }
         diagnostics.edit().putString("native_last_event", detail)
                 .putString("native_event_history", nextHistory).apply();
+        if (protonLogin != null && "AUTH_FAILED".equals(name)) protonAuthFailed = true;
         CountDownLatch waiting = attemptSignal;
         if (waiting != null) {
             if ("CONNECTED".equals(name) && !error && !fatal) {
@@ -2186,6 +2242,7 @@ public final class RahYabVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
+        protonLogin = null;
         stopRequested.set(true);
         getSharedPreferences("rah_yab_diagnostics", MODE_PRIVATE).edit()
                 .putString("service_on_destroy_at", new java.text.SimpleDateFormat(
