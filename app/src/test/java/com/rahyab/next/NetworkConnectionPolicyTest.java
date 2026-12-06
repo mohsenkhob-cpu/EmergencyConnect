@@ -60,4 +60,24 @@ public class NetworkConnectionPolicyTest {
         assertNull(NetworkConnectionPolicy.parseVpnGateSstp("vpn979681105.opengw.net:0"));
     }
 
+    @Test public void prioritizesOnlyFreshKnownEngineWithoutDroppingBackups() {
+        assertEquals(List.of("Fluxcore", "Aether", "SSTP", "OpenVPN"),
+                NetworkConnectionPolicy.quickOrder("Fluxcore", 1000));
+        assertEquals(NetworkConnectionPolicy.quickOrder(),
+                NetworkConnectionPolicy.quickOrder("Fluxcore", NetworkConnectionPolicy.QUICK_MEMORY_MAX_AGE_MS));
+        assertEquals(NetworkConnectionPolicy.quickOrder(),
+                NetworkConnectionPolicy.quickOrder("unknown", 1000));
+    }
+
+    @Test public void remembersOnlyStableConnectionOnSamePhysicalNetwork() {
+        assertTrue(NetworkConnectionPolicy.canRememberQuickEngine(75_000, "[1]", "[1]", 0));
+        assertFalse(NetworkConnectionPolicy.canRememberQuickEngine(74_999, "[1]", "[1]", 0));
+        assertFalse(NetworkConnectionPolicy.canRememberQuickEngine(90_000, "[1]", "[2]", 0));
+        assertFalse(NetworkConnectionPolicy.canRememberQuickEngine(90_000, "", "", 0));
+        assertFalse(NetworkConnectionPolicy.canRememberQuickEngine(90_000, "[1]", "[1]", 1));
+    }
+
+    @Test public void automaticOpenVpnWaitDoesNotTakeThreeMinutes() {
+        assertEquals(90_000L, NetworkConnectionPolicy.quickAttemptBudgetMs("OpenVPN"));
+    }
 }

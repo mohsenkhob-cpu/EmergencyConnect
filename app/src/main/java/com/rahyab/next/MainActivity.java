@@ -234,9 +234,11 @@ public class MainActivity extends Activity {
     private boolean quickEngineConnected;
     private long nextHealthCheck;
     private int healthFailures;
-    private long nextSpeedCheck;
-    private boolean speedCheckRunning;
-    private final QuickSpeedPolicy quickSpeed = new QuickSpeedPolicy();
+    private long quickConnectedAt;
+    private long quickRecoveringAt;
+    private boolean quickEngineRemembered;
+    private String quickPhysicalKind = "";
+    private String quickPhysicalStart = "";
     private java.util.List<String> quickEngineOrder = java.util.Collections.emptyList();
     private final java.util.ArrayDeque<String> remainingEngines = new java.util.ArrayDeque<>();
     private static final int REQUEST_QUICK_PERMISSION = 4110;
@@ -1210,10 +1212,13 @@ public class MainActivity extends Activity {
         quickConnect = true;
         quickWaitingForStop = false;
         remainingEngines.clear();
-        quickSpeed.reset();
-        quickEngineOrder = NetworkConnectionPolicy.quickOrder();
+        String networkKind = quickNetworkKind();
+        android.content.SharedPreferences memory = getSharedPreferences("quick_stable_engine", MODE_PRIVATE);
+        String previous = networkKind.isEmpty() ? "" : memory.getString("engine_" + networkKind, "");
+        long age = System.currentTimeMillis() - memory.getLong("time_" + networkKind, 0L);
+        quickEngineOrder = NetworkConnectionPolicy.quickOrder(previous, age);
         remainingEngines.addAll(quickEngineOrder);
-        appendAppDiagnostic("انتخاب خودکار", "ترتیب آزمون: اتر، فلاکس‌کور، SSTP، سپس OpenVPN");
+        appendAppDiagnostic("انتخاب خودکار", "ترتیب آزمون: " + String.join("، ", quickEngineOrder));
         getSharedPreferences("rah_yab_diagnostics", MODE_PRIVATE).edit()
                 .putString("quick_connection_started_at", diagnosticTimestamp())
                 .remove("quick_speed_result").apply();
@@ -1224,15 +1229,13 @@ public class MainActivity extends Activity {
 
     private void tryNextQuickEngine() {
         quickEngine = remainingEngines.poll();
-        if (quickEngine == null && quickSpeed.comparing()) {
-            quickEngine = quickSpeed.restoreBest(android.os.SystemClock.elapsedRealtime());
-            appendAppDiagnostic("پایش سرعت", "بازگشت به آخرین موتورِ سریع‌تر — " + quickEngine);
-            refillAlternatives(quickEngine);
-        }
-        quickSpeed.engineChanged();
-        speedCheckRunning = false;
         healthFailures = 0;
         quickEngineConnected = false;
+        quickConnectedAt = 0L;
+        quickRecoveringAt = 0L;
+        quickEngineRemembered = false;
+        quickPhysicalKind = quickNetworkKind();
+        quickPhysicalStart = physicalNetworkSnapshot();
         nextHealthCheck = android.os.SystemClock.elapsedRealtime() + 20_000L;
         if (quickEngine == null) {
             quickConnect = false;
@@ -1282,17 +1285,20 @@ public class MainActivity extends Activity {
             // Keep an established tunnel while the physical network is offline.
             return;
         }
-        if ("failed".equals(lamp) || ("connected".equals(lamp) && !activeVpn
+        boolean failed = "failed".equals(lamp);
+        if (quickEngineConnected && !"connected".equals(lamp) && !failed) {
+            if (quickRecoveringAt == 0L) quickRecoveringAt = now;
+            failed = now - quickRecoveringAt >= NetworkConnectionPolicy.QUICK_LEGACY_RECOVERY_GRACE_MS;
+        } else {
+            quickRecoveringAt = 0L;
+        }
+        if (failed || ("connected".equals(lamp) && !activeVpn
                     && !(nativeCore && NativeCoreVpnService.isSessionRunning()))
-                || (!"connected".equals(lamp) && now >= quickAttemptDeadline)) {
+                || (!quickEngineConnected && !"connected".equals(lamp) && now >= quickAttemptDeadline)) {
             if (quickEngineConnected) {
-                if (remainingEngines.isEmpty() && !quickSpeed.comparing())
-                    refillAlternatives(quickEngine);
-                if (remainingEngines.isEmpty() && quickSpeed.comparing())
-                    remainingEngines.add(quickSpeed.bestEngine());
-                quickSpeed.holdAfterHealthFailover(now);
+                if (remainingEngines.isEmpty()) refillAlternatives(quickEngine);
                 appendAppDiagnostic("پایش اتصال", quickEngine
-                        + " — قطع اتصال؛ جابه‌جایی بر اساس سرعت ۱۵ دقیقه متوقف شد");
+                        + " — اتصال از دست رفت؛ آزمون موتور بعدی");
             }
             stopBeforeQuickFallback();
             return;
@@ -1300,19 +1306,27 @@ public class MainActivity extends Activity {
         if (!"connected".equals(lamp) || !activeVpn) return;
         if (!quickEngineConnected) {
             quickEngineConnected = true;
-            nextSpeedCheck = now + (quickSpeed.comparing() ? 2000L : 6000L);
+            quickConnectedAt = now;
             getSharedPreferences("rah_yab_diagnostics", MODE_PRIVATE).edit()
                     .putString("quick_connection_result", "تونل " + quickEngine + " فعال شد").apply();
         }
-        if (now >= nextSpeedCheck && !speedCheckRunning && quickSpeed.canMeasure(now))
-            checkQuickDownloadSpeed(nativeCore);
+        if (!quickEngineRemembered && !quickPhysicalKind.isEmpty()
+                && now - quickConnectedAt >= NetworkConnectionPolicy.QUICK_MEMORY_MIN_CONNECTED_MS
+                && NetworkConnectionPolicy.canRememberQuickEngine(now - quickConnectedAt,
+                        quickPhysicalStart, physicalNetworkSnapshot(), healthFailures)) {
+            quickEngineRemembered = true;
+            getSharedPreferences("quick_stable_engine", MODE_PRIVATE).edit()
+                    .putString("engine_" + quickPhysicalKind, quickEngine)
+                    .putLong("time_" + quickPhysicalKind, System.currentTimeMillis()).apply();
+            appendAppDiagnostic("انتخاب خودکار", quickEngine + " — روی این نوع شبکه در اولویت بعدی");
+        }
         if (nativeCore || now < nextHealthCheck) return;
         nextHealthCheck = Long.MAX_VALUE;
         int attempt = smartAttempt;
         String monitoredEngine = quickEngine;
         worker.execute(() -> {
             TunnelVerifier.Result result = TunnelVerifier.verify(this);
-            boolean verified = result.verified;
+            boolean verified = result.verified || TunnelVerifier.verifyBoundVpnHttps(this);
             String failureReason = result.message;
             runOnUiThread(() -> {
                 if (isDestroyed() || !quickConnect || attempt != smartAttempt) return;
@@ -1322,9 +1336,7 @@ public class MainActivity extends Activity {
                         monitoredEngine + " — شکست بررسی " + healthFailures
                                 + "/2؛ علت: " + failureReason);
                 if (healthFailures < 2) return;
-                if (remainingEngines.isEmpty() && !quickSpeed.comparing())
-                    refillAlternatives(monitoredEngine);
-                quickSpeed.holdAfterHealthFailover(android.os.SystemClock.elapsedRealtime());
+                if (remainingEngines.isEmpty()) refillAlternatives(monitoredEngine);
                 appendAppDiagnostic("پایش اتصال", quickEngine
                         + " — هر دو بررسی VPN ناموفق؛ آزمایش موتور بعدی");
                 stopBeforeQuickFallback();
@@ -1346,65 +1358,11 @@ public class MainActivity extends Activity {
         return handles.isEmpty() ? "" : handles.toString();
     }
 
-    private void checkQuickDownloadSpeed(boolean nativeCore) {
-        speedCheckRunning = true;
-        String engine = quickEngine;
-        int attempt = smartAttempt;
-        final String network = physicalNetworkSnapshot();
-        worker.execute(() -> {
-            long speed = nativeCore ? NativeCoreVpnService.sampleDownloadKbps()
-                    : TunnelVerifier.sampleDownloadKbps(this);
-            boolean youtubeReachable = !nativeCore || speed <= 0
-                    || NativeCoreVpnService.youtubeReachable();
-            runOnUiThread(() -> {
-                if (isDestroyed() || isFinishing() || !quickConnect || smartAttempt != attempt
-                        || !engine.equals(quickEngine)) return;
-                speedCheckRunning = false;
-                long now = android.os.SystemClock.elapsedRealtime();
-                nextSpeedCheck = now + 45_000L;
-                String currentNetwork = physicalNetworkSnapshot();
-                boolean changedNetwork = !network.isEmpty() && !currentNetwork.isEmpty()
-                        && !network.equals(currentNetwork);
-                if (changedNetwork || !hasActiveAndroidVpn() || !"connected".equals(
-                                statusPreferences.getString("connection_lamp_state", ""))) {
-                    quickSpeed.engineChanged();
-                    nextSpeedCheck = now + 5000L;
-                    return;
-                }
-                String measurement = engine + " — " + (speed < 0 ? "نمونه در دسترس نبود"
-                        : speed + " کیلوبیت‌برثانیه");
-                if (!youtubeReachable) measurement += "؛ صفحهٔ یوتیوب پاسخ نداد";
-                getSharedPreferences("rah_yab_diagnostics", MODE_PRIVATE).edit()
-                        .putString("quick_speed_result", measurement).apply();
-                // Slow fallback engines can still carry traffic when neither native engine works.
-                if (!nativeCore) return;
-                boolean wasComparing = quickSpeed.comparing();
-                // One site being unavailable is diagnostic, not a speed measurement.
-                switch (quickSpeed.measure(engine, speed, now)) {
-                    case RECHECK -> nextSpeedCheck = now + 5000L;
-                    case ACCEPT -> {
-                        if (wasComparing) {
-                            refillAlternatives(engine);
-                            appendAppDiagnostic("پایش سرعت", "موتور جایگزین پذیرفته شد — " + measurement);
-                        }
-                    }
-                    case SWITCH -> {
-                        if (!wasComparing) {
-                            remainingEngines.clear();
-                            remainingEngines.add(NetworkConnectionPolicy.nativeSpeedAlternative(engine));
-                        }
-                        if (remainingEngines.isEmpty() && engine.equals(quickSpeed.bestEngine())) {
-                            quickSpeed.restoreBest(now);
-                            refillAlternatives(engine);
-                            appendAppDiagnostic("پایش سرعت", "اتصال فعلی حفظ شد — " + measurement);
-                            return;
-                        }
-                        appendAppDiagnostic("پایش سرعت", "آزمایش موتور جایگزین — " + measurement);
-                        stopBeforeQuickFallback();
-                    }
-                }
-            });
-        });
+    private String quickNetworkKind() {
+        int transport = ir.emergencyconnect.engine.RecentRelayStore.physicalTransport(this);
+        if (transport == 1) return "wifi";
+        if (transport == 2) return "cell";
+        return "";
     }
 
     private void refillAlternatives(String engine) {
@@ -1417,7 +1375,6 @@ public class MainActivity extends Activity {
 
     private void advanceAtUserRequest() {
         if (!quickConnect || quickWaitingForStop || !quickEngineConnected || !hasActiveAndroidVpn()) return;
-        quickSpeed.reset();
         if (remainingEngines.isEmpty()) refillAlternatives(quickEngine);
         if (remainingEngines.isEmpty()) return;
         appendAppDiagnostic("انتخاب خودکار", "آزمون موتور بعدی به درخواست کاربر");
@@ -2913,7 +2870,6 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 VpnGateProvider.SstpCandidates feed = VpnGateProvider.fetchSstpCandidates();
-                if (feed.endpoints().isEmpty()) throw new java.io.IOException("نام میزبان مناسب پیدا نشد");
                 runOnUiThread(() -> {
                     if (attempt != smartAttempt || isDestroyed()) return;
                     appendAppDiagnostic("SSTP", "میزبان‌های اعلام‌شده برای SSTP: "
@@ -2933,6 +2889,11 @@ public class MainActivity extends Activity {
                             ? recent.getString("host_" + lookupKey, "") : "";
                     pendingSstpHosts = NetworkConnectionPolicy.prioritizeSstp(
                             feed.endpoints(), previouslyVerified);
+                    if (pendingSstpHosts.isEmpty()) {
+                        pendingSstpHosts = null;
+                        completeSmartAttempt("منبع رسمی SSTP در دسترس نبود و میزبان آزموده‌ای ذخیره نشده.", false);
+                        return;
+                    }
                     if (!previouslyVerified.isEmpty()) appendAppDiagnostic("SSTP",
                             "آخرین میزبان موفق همین نوع شبکه در اولویت قرار گرفت");
                     Intent permission = VpnService.prepare(this);

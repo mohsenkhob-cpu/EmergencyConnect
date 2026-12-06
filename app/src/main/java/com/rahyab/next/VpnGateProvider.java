@@ -133,71 +133,20 @@ public final class VpnGateProvider {
 
     /** Must be called from a worker thread, never from Android's main thread. */
     public static Result fetch() throws IOException {
-        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
-        var results = new java.util.concurrent.ExecutorCompletionService<Result>(executor);
-        results.submit(VpnGateProvider::fetchOfficial);
-        results.submit(VpnGateProvider::fetchMirror);
-        IOException failure = new IOException("منبع رسمی و آینهٔ VPN Gate در دسترس نبودند");
-        try {
-            for (int checked = 0; checked < 2; checked++) {
-                try {
-                    return results.take().get();
-                } catch (java.util.concurrent.ExecutionException error) {
-                    failure.addSuppressed(error.getCause());
-                }
-            }
-            throw failure;
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new java.io.InterruptedIOException("جست‌وجوی VPN Gate لغو شد");
-        } finally {
-            executor.shutdownNow();
-        }
+        return fetchOfficial();
     }
 
     record SstpCandidates(List<String> endpoints, int advertisedCount) {}
 
     static SstpCandidates fetchSstpCandidates() throws Exception {
-        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
-            var directory = pool.submit(() -> parseSstpDirectory(new String(
-                    fetchBytes("https://www.vpngate.net/EN/", MAX_RESPONSE_BYTES, 4000, 4500, false),
-                    StandardCharsets.UTF_8)));
-            var csv = pool.submit(VpnGateProvider::fetch);
-            List<String> advertised;
-            try {
-                advertised = directory.get(6, java.util.concurrent.TimeUnit.SECONDS);
-            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) {
-                advertised = List.of();
-            }
-
-            var endpoints = new java.util.LinkedHashSet<String>();
-            advertised.stream().limit(3).forEach(endpoints::add);
-            int explicit = endpoints.size();
-            List<Server> fallback = new ArrayList<>();
-            try {
-                fallback.addAll(csv.get(explicit > 0 ? 1 : 10, java.util.concurrent.TimeUnit.SECONDS).servers);
-            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) {
-                // The protocol directory may still be sufficient.
-            }
-            fallback.sort(Comparator.comparingLong((Server server) -> server.advertisedSpeedBytesPerSecond)
-                    .reversed().thenComparingInt(server -> server.advertisedPingMs));
-            for (Server server : fallback) {
-                // The CSV advertises OpenVPN profiles, not SSTP directly. As
-                // a *candidate* only, reuse a TCP port for known SoftEther
-                // VPN Gate DDNS host patterns; never guess port 443 for UDP
-                // profiles or arbitrary third-party hostnames.
-                String endpoint = sstpCandidateFromTcpProfile(server);
-                if (endpoint != null) endpoints.add(endpoint);
-                if (endpoints.size() >= 4) break;
-            }
-            for (String endpoint : advertised) {
-                if (endpoints.size() >= 4) break;
-                if (endpoints.add(endpoint)) explicit++;
-            }
-            return new SstpCandidates(new ArrayList<>(endpoints), explicit);
-        } finally {
-            pool.shutdownNow();
+            List<String> advertised = parseSstpDirectory(new String(
+                    fetchBytes("https://www.vpngate.net/en/", MAX_RESPONSE_BYTES, 4200, 5200, false),
+                    StandardCharsets.UTF_8));
+            var chosen = new ArrayList<>(advertised.subList(0, Math.min(4, advertised.size())));
+            return new SstpCandidates(chosen, chosen.size());
+        } catch (IOException unavailable) {
+            return new SstpCandidates(List.of(), 0);
         }
     }
 

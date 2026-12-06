@@ -187,6 +187,34 @@ public final class TunnelVerifier {
         }
     }
 
+    /** Health fallback only: test public HTTPS on the actual VPN network, not the physical route. */
+    static boolean verifyBoundVpnHttps(Context context) {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        Network vpn = manager == null ? null : manager.getActiveNetwork();
+        NetworkCapabilities caps = vpn == null ? null : manager.getNetworkCapabilities(vpn);
+        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false;
+        for (String endpoint : new String[] {
+                "https://cp.cloudflare.com/generate_204",
+                "https://connectivitycheck.gstatic.com/generate_204"}) {
+            if (Thread.currentThread().isInterrupted() || !vpn.equals(manager.getActiveNetwork())) return false;
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) vpn.openConnection(new URL(endpoint), java.net.Proxy.NO_PROXY);
+                connection.setConnectTimeout(2500);
+                connection.setReadTimeout(2500);
+                connection.setUseCaches(false);
+                connection.setInstanceFollowRedirects(false);
+                if (connection.getResponseCode() == HttpURLConnection.HTTP_NO_CONTENT
+                        && vpn.equals(manager.getActiveNetwork())) return true;
+            } catch (IOException | RuntimeException ignored) {
+                // A single blocked test endpoint is not a tunnel failure.
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }
+        return false;
+    }
+
     /** Short sample used to compare verified tunnels, in kilobits per second. */
     public static long sampleDownloadKbps(Context context) {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);

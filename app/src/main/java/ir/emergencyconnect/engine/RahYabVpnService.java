@@ -1306,8 +1306,7 @@ public final class RahYabVpnService extends VpnService {
         activeTunnelLatencyMs = latency;
         if (speed > 0) {
             activeTunnelThroughputKbps = speed;
-            if (speed < AUTO_MONITOR_SPEED_LIMIT_KBPS) monitorLowSpeedSamples++;
-            else monitorLowSpeedSamples = 0;
+
         }
         String sample = "نمونه " + sampleNumber + "؛ تأخیر=" + latency
                 + "ms؛ پایداری=" + stable + "/5؛ دریافت="
@@ -1321,10 +1320,8 @@ public final class RahYabVpnService extends VpnService {
                 .putInt("auto_monitor_bad_samples", monitorBadSamples)
                 .commit();
 
-        boolean poorLatency = latency < 0L || latency > AUTO_MONITOR_LATENCY_LIMIT_MS;
-        boolean poorStability = stable < 4;
-        boolean poorSpeed = monitorLowSpeedSamples >= 2;
-        boolean degraded = poorLatency || poorStability;
+        // Slow responses and partial probe success still mean the tunnel carries traffic.
+        boolean degraded = latency < 0L && stable == 0;
         if (degraded) {
             monitorBadSamples++;
             appendAutoHistory("AUTO_QUALITY_DEGRADED",
@@ -1336,8 +1333,8 @@ public final class RahYabVpnService extends VpnService {
         getSharedPreferences("rah_yab_diagnostics", MODE_PRIVATE).edit()
                 .putInt("auto_monitor_bad_samples", monitorBadSamples).apply();
 
-        if (monitorBadSamples >= AUTO_MONITOR_BAD_SAMPLES_TO_SWITCH || poorSpeed) {
-            String reason = "افت کیفیت در دو نمونه متوالی؛ تأخیر " + latency
+        if (monitorBadSamples >= AUTO_MONITOR_BAD_SAMPLES_TO_SWITCH) {
+            String reason = "دو نوبت پیاپی بدون پاسخ؛ تأخیر " + latency
                     + "ms، پایداری " + stable + "/5، سرعت "
                     + (speed > 0 ? speed + "kbps" : "نمونه‌گیری نشده");
             requestAutoFailover(reason);

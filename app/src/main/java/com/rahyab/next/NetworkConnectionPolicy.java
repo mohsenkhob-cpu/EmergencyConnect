@@ -40,6 +40,27 @@ final class NetworkConnectionPolicy {
         return List.of("Aether", "Fluxcore", "SSTP", "OpenVPN");
     }
 
+    static final long QUICK_MEMORY_MAX_AGE_MS = 24 * 60 * 60_000L;
+    static final long QUICK_MEMORY_MIN_CONNECTED_MS = 75_000L;
+    static final long QUICK_LEGACY_RECOVERY_GRACE_MS = 30_000L;
+
+    static List<String> quickOrder(String previous, long ageMs) {
+        List<String> defaults = quickOrder();
+        if (previous == null || !defaults.contains(previous) || ageMs < 0
+                || ageMs >= QUICK_MEMORY_MAX_AGE_MS) return defaults;
+        ArrayList<String> prioritized = new ArrayList<>(defaults);
+        prioritized.remove(previous);
+        prioritized.add(0, previous);
+        return prioritized;
+    }
+
+    static boolean canRememberQuickEngine(long connectedMs, String initialNetwork,
+                                          String currentNetwork, int failures) {
+        return connectedMs >= QUICK_MEMORY_MIN_CONNECTED_MS && failures == 0
+                && initialNetwork != null && !initialNetwork.isEmpty()
+                && initialNetwork.equals(currentNetwork);
+    }
+
     static String nativeSpeedAlternative(String engine) {
         return "Aether".equals(engine) ? "Fluxcore" : "Aether";
     }
@@ -52,7 +73,7 @@ final class NetworkConnectionPolicy {
             case "Aether" -> 65_000L;
             case "Fluxcore" -> 55_000L;
             case "SSTP" -> 65_000L;
-            default -> 175_000L;
+            default -> 90_000L;
         };
     }
 
