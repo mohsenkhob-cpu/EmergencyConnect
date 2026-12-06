@@ -1,17 +1,17 @@
-name: Build Filter Mohsen APK
+name: Build Separate Filter Mohsen APK
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - filter-mohsen
+      - filter-mohsen-separate
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
-  group: filter-mohsen-build
+  group: filter-mohsen-separate-build
   cancel-in-progress: true
 
 jobs:
@@ -130,41 +130,12 @@ jobs:
           done
           readelf -Ws app/src/main/jniLibs/arm64-v8a/libopenvpn3_jni.so | grep -q "Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeStartSession"
           readelf -Ws app/src/main/jniLibs/arm64-v8a/libopenvpn3_jni.so | grep -q "Java_ir_emergencyconnect_engine_OpenVpn3Bridge_nativeBindTunService"
-      - name: Prepare Gradle's actual Android signing directory
-        run: mkdir -p "$HOME/.config/.android"
-      - name: Reuse Gradle debug signing key across CI builds
-        uses: actions/cache@v4
-        with:
-          path: ~/.config/.android/debug.keystore
-          key: filter-mohsen-gradle-debug-keystore-v1
-      - name: Ensure Gradle's effective debug signing key exists
-        run: |
-          KEYSTORE="$HOME/.config/.android/debug.keystore"
-          if [ ! -s "$KEYSTORE" ]; then
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE" \
-              -storepass android \
-              -alias AndroidDebugKey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          test -s "$KEYSTORE"
-          chmod 600 "$KEYSTORE"
-          keytool -list -keystore "$KEYSTORE" -storepass android -alias AndroidDebugKey
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - name: Verify experimental OpenVPN JNI and TUN safety contracts
         run: bash overlay/native/android-jni/check_session_gate.sh
-      - name: Report effective Android signing configuration
-        run: |
-          set -euo pipefail
-          gradle --no-daemon :app:signingReport | tee signing-report.txt
-          echo "Signing report saved for diagnosis."
       - name: Set up Go for libXray
         uses: actions/setup-go@v5
         with:
@@ -272,18 +243,6 @@ jobs:
           test -s "$APK"
           unzip -tq "$APK"
           "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
-          KEYSTORE="$HOME/.config/.android/debug.keystore"
-          test -s "$KEYSTORE"
-          EXPECTED_SIGNER="$(keytool -list -v -keystore "$KEYSTORE" -storepass android -alias AndroidDebugKey | awk -F': ' '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
-          ACTUAL_SIGNER="$( "$TOOLS/apksigner" verify --print-certs "$APK" | awk -F": " '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' )"
-          test -n "$EXPECTED_SIGNER"
-          echo "Persistent keystore signer: $EXPECTED_SIGNER"
-          echo "APK signer:                 $ACTUAL_SIGNER"
-          PREVIOUS_SIGNER=2742eeae8b4a25362f562d94d6b675f42d9cf76cf170ee3e79f4ca8bb6b10548
-          if [ "$ACTUAL_SIGNER" != "$EXPECTED_SIGNER" ] || [ "$ACTUAL_SIGNER" != "$PREVIOUS_SIGNER" ]; then
-            echo "ERROR: APK signer does not match the persistent Gradle debug keystore. Refusing to publish."
-            exit 1
-          fi
           unzip -l "$APK" | awk '$NF == "lib/arm64-v8a/libmohsenxrayjni.so" {hit=1} END {exit !hit}'
           unzip -l "$APK" | awk '$NF == "assets/xray-notices/XTLS-libXray/LICENSE" {hit=1} END {exit !hit}'
           for ENGINE in libfluxcore.so libaether.so libhev-socks5-tunnel.so; do
@@ -293,34 +252,22 @@ jobs:
             unzip -l "$APK" | awk -v name="assets/engine-notices/$NOTICE" '$NF == name {found=1} END {exit !found}'
           done
           "$TOOLS/zipalign" -c -v 4 "$APK"
-          "$TOOLS/aapt" dump badging "$APK" | grep -F "package: name='com.mohsen.filter' versionCode='37' versionName='1.0.36'"
+          "$TOOLS/aapt" dump badging "$APK" | grep -F "package: name='com.mohsen.filter.separate' versionCode='37' versionName='1.0.36'"
           "$TOOLS/aapt" dump badging "$APK" | grep -F "native-code: 'arm64-v8a'"
           {
             echo "APK bytes: $(stat -c%s "$APK")"
             sha256sum "$APK"
             "$TOOLS/apksigner" verify --print-certs "$APK" | grep -E "Signer #1 certificate SHA-256 digest:"
           } | tee "app/build/outputs/apk/debug/APK-INTEGRITY.txt"
-      - name: Upload verified APK and integrity report
+      - name: Encrypt APK for private delivery
+        run: |
+          zip -j delivery.zip app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/APK-INTEGRITY.txt
+          openssl cms -encrypt -binary -aes-256-gcm -in delivery.zip -out delivery.cms -outform DER .github/build-transfer.pem
+      - name: Upload encrypted result only
         uses: actions/upload-artifact@v4
         with:
-          name: Filter-Mohsen-debug
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/APK-INTEGRITY.txt
+          name: Filter-Mohsen-separate-encrypted
+          path: delivery.cms
+          compression-level: 0
+          retention-days: 2
           if-no-files-found: error
-      - name: Publish public download release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: filter-mohsen-1.0.36-${{ github.run_id }}
-          name: Filter Mohsen 1.0.36
-          prerelease: true
-          generate_release_notes: false
-          body: |
-            Filter Mohsen debug build generated by the verified Android build workflow.
-            Package: com.mohsen.filter
-            Architecture: arm64-v8a
-            This build has passed CI package/signature/ABI checks; device installation and VPN connectivity still require device testing.
-          files: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/APK-INTEGRITY.txt
-          fail_on_unmatched_files: true

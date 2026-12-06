@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:allowBackup="false"
-        android:label="فیلتر محسن"
+        android:label="فیلتر محسن (جداگانه)"
         android:icon="@drawable/ic_filter_mohsen"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"

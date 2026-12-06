@@ -21,9 +21,9 @@ import java.util.concurrent.Executors;
 import libXray.LibXray;
 
 public final class XrayVpnService extends VpnService {
-    static final String EVENT = "com.mohsen.filter.XRAY_EVENT";
-    static final String STOP = "com.mohsen.filter.XRAY_STOP";
-    static final String STATUS = "com.mohsen.filter.XRAY_STATUS";
+    static final String EVENT = "com.mohsen.filter.separate.XRAY_EVENT";
+    static final String STOP = "com.mohsen.filter.separate.XRAY_STOP";
+    static final String STATUS = "com.mohsen.filter.separate.XRAY_STATUS";
     private static final long HEALTH_INTERVAL_MS = 40_000L;
     private static final long HEALTH_RECHECK_MS = 12_000L;
     private static final long QUALITY_INTERVAL_MS = 90_000L;

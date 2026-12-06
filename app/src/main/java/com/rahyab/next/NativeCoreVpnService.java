@@ -36,8 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * that the Android TUN and forwarding bridge are running.
  */
 public final class NativeCoreVpnService extends VpnService {
-    public static final String START = "com.mohsen.filter.nativecore.START";
-    public static final String STOP = "com.mohsen.filter.nativecore.STOP";
+    public static final String START = "com.mohsen.filter.separate.nativecore.START";
+    public static final String STOP = "com.mohsen.filter.separate.nativecore.STOP";
     public static final String EXTRA_ENGINE = "engine";
     public static final String EXTRA_AUTOMATIC = "automatic";
     public static final String FLUXCORE = "Fluxcore";
