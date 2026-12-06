@@ -42,6 +42,12 @@ final class QuickSpeedPolicy {
         return Decision.SWITCH;
     }
 
+    /** Keep a working fallback after genuine connection loss; not a health-check pause. */
+    void holdAfterHealthFailover(long now) {
+        reset();
+        pauseUntil = now + COOLDOWN_MS;
+    }
+
     void engineChanged() {
         firstSlowSpeed = 0L;
         missingSamples = 0;

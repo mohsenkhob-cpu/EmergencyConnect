@@ -44,6 +44,9 @@ final class NetworkConnectionPolicy {
         return "Aether".equals(engine) ? "Fluxcore" : "Aether";
     }
 
+    static final long QUICK_STOP_MIN_MS = 1_000L;
+    static final long QUICK_STOP_TIMEOUT_MS = 12_000L;
+
     static long quickAttemptBudgetMs(String engine) {
         return switch (engine) {
             case "Aether" -> 65_000L;

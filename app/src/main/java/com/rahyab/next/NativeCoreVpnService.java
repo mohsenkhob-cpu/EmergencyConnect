@@ -368,14 +368,14 @@ public final class NativeCoreVpnService extends VpnService {
         establishedAt = SystemClock.elapsedRealtime();
         Uplink observed = uplink;
         long nextProbe = establishedAt + 30_000L;
-        int consecutiveFailures = 0;
+        NativeHealthPolicy health = new NativeHealthPolicy();
         boolean waitingForNetwork = false;
         boolean recheckingAfterHandoff = false;
         while (current(token)) {
             Uplink route = uplink;
             if (route != observed) {
                 observed = route;
-                consecutiveFailures = 0;
+                health.reset();
                 nextProbe = route.changedAt() + 2_000L;
                 recheckingAfterHandoff = true;
             }
@@ -396,21 +396,22 @@ public final class NativeCoreVpnService extends VpnService {
             boolean reachable = NativeProxyProbe.verify(SOCKS_PORT);
             if (!current(token)) return null;
             if (route != uplink) continue;
+            if (!hasRunningTunnel()) return "تونل یا موتور بسته شد";
+            boolean wasRetrying = health.failures() > 0;
+            long retryDelay = health.record(reachable);
             if (reachable) {
-                if (waitingForNetwork || consecutiveFailures > 0 || recheckingAfterHandoff) {
+                if (waitingForNetwork || wasRetrying || recheckingAfterHandoff) {
                     report(name + " — عبور HTTPS دوباره تأیید شد", "connected");
                 }
                 waitingForNetwork = false;
                 recheckingAfterHandoff = false;
-                consecutiveFailures = 0;
-                nextProbe = SystemClock.elapsedRealtime() + 30_000L;
-            } else if (++consecutiveFailures >= 2) {
-                return "دو آزمون پیاپی HTTPS موتور ناموفق بود";
+            } else if (retryDelay == 0L) {
+                return "سه آزمون پیاپی HTTPS موتور ناموفق بود";
             } else {
-                report(name + " — افت موقت کیفیت؛ بررسی مجدد…",
+                report(name + " — افت موقت کیفیت؛ بررسی مجدد (" + health.failures() + "/3)…",
                         waitingForNetwork ? "searching" : "connected");
-                nextProbe = SystemClock.elapsedRealtime() + 5_000L;
             }
+            nextProbe = SystemClock.elapsedRealtime() + retryDelay;
         }
         return null;
     }

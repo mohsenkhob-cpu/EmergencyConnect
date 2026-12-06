@@ -1255,9 +1255,13 @@ public class MainActivity extends Activity {
                     && now >= quickAttemptDeadline) {
                 quickWaitingForStop = false;
                 tryNextQuickEngine();
-            } else if (now >= quickAttemptDeadline + 5_000L) {
+            } else if (now >= quickAttemptDeadline - NetworkConnectionPolicy.QUICK_STOP_MIN_MS
+                    + NetworkConnectionPolicy.QUICK_STOP_TIMEOUT_MS) {
                 quickConnect = false;
-                publishDiscoveryStatus("آزادسازی تونل تأیید نشد", "failed");
+                quickWaitingForStop = false;
+                String reason = "آزادسازی تونل تأیید نشد؛ برای جلوگیری از تداخل، موتور بعدی شروع نشد";
+                statusPreferences.edit().putString("quick_connection_result", reason).apply();
+                publishDiscoveryStatus(reason, "failed");
             }
             return;
         }
@@ -1270,6 +1274,15 @@ public class MainActivity extends Activity {
         if ("failed".equals(lamp) || ("connected".equals(lamp) && !activeVpn
                     && !(nativeCore && NativeCoreVpnService.isSessionRunning()))
                 || (!"connected".equals(lamp) && now >= quickAttemptDeadline)) {
+            if (quickEngineConnected) {
+                if (remainingEngines.isEmpty() && !quickSpeed.comparing())
+                    refillAlternatives(quickEngine);
+                if (remainingEngines.isEmpty() && quickSpeed.comparing())
+                    remainingEngines.add(quickSpeed.bestEngine());
+                quickSpeed.holdAfterHealthFailover(now);
+                appendAppDiagnostic("پایش اتصال", quickEngine
+                        + " — قطع اتصال؛ جابه‌جایی بر اساس سرعت ۱۵ دقیقه متوقف شد");
+            }
             stopBeforeQuickFallback();
             return;
         }
@@ -1300,6 +1313,7 @@ public class MainActivity extends Activity {
                 if (healthFailures < 2) return;
                 if (remainingEngines.isEmpty() && !quickSpeed.comparing())
                     refillAlternatives(monitoredEngine);
+                quickSpeed.holdAfterHealthFailover(android.os.SystemClock.elapsedRealtime());
                 appendAppDiagnostic("پایش اتصال", quickEngine
                         + " — هر دو بررسی VPN ناموفق؛ آزمایش موتور بعدی");
                 stopBeforeQuickFallback();
@@ -1354,9 +1368,8 @@ public class MainActivity extends Activity {
                 // Slow fallback engines can still carry traffic when neither native engine works.
                 if (!nativeCore) return;
                 boolean wasComparing = quickSpeed.comparing();
-                long qualitySpeed = youtubeReachable ? speed
-                        : Math.min(speed, QuickSpeedPolicy.MIN_DOWNLOAD_KBPS / 2L);
-                switch (quickSpeed.measure(engine, qualitySpeed, now)) {
+                // One site being unavailable is diagnostic, not a speed measurement.
+                switch (quickSpeed.measure(engine, speed, now)) {
                     case RECHECK -> nextSpeedCheck = now + 5000L;
                     case ACCEPT -> {
                         if (wasComparing) {
@@ -1404,7 +1417,8 @@ public class MainActivity extends Activity {
         disconnectAllEngines();
         quickConnect = true;
         quickWaitingForStop = true;
-        quickAttemptDeadline = android.os.SystemClock.elapsedRealtime() + 1_000L;
+        quickAttemptDeadline = android.os.SystemClock.elapsedRealtime()
+                + NetworkConnectionPolicy.QUICK_STOP_MIN_MS;
         publishDiscoveryStatus("در انتظار آزاد شدن تونل برای آزمون موتور بعدی", "searching");
     }
 
@@ -3015,7 +3029,8 @@ public class MainActivity extends Activity {
         if (!visibleStatus.equals(lastRenderedServiceStatus) || !displayLamp.equals(lastDisplayLamp)) {
             lastRenderedServiceStatus = visibleStatus;
             lastDisplayLamp = displayLamp;
-            setStatus(visibleStatus);
+            // The producer already recorded this status; rendering must not log it again.
+            status.setText(visibleStatus);
             status.setVisibility("disconnected".equals(displayLamp)
                     || ("connected".equals(displayLamp) && !visibleStatus.contains("افت"))
                     ? View.GONE : View.VISIBLE);

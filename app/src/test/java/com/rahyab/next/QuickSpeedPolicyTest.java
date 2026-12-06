@@ -50,4 +50,26 @@ public class QuickSpeedPolicyTest {
         assertEquals(QuickSpeedPolicy.Decision.SWITCH, policy.measure("Aether", -1, 4));
         assertEquals("Fluxcore", policy.bestEngine());
     }
+    @Test public void workingFluxcoreIsKeptAfterAetherHealthFailure() {
+        QuickSpeedPolicy policy = new QuickSpeedPolicy();
+        policy.holdAfterHealthFailover(100L);
+        policy.engineChanged();
+        assertFalse(policy.canMeasure(120L));
+        assertEquals(QuickSpeedPolicy.Decision.ACCEPT, policy.measure("Fluxcore", 357, 120L));
+        assertEquals(QuickSpeedPolicy.Decision.ACCEPT, policy.measure("Fluxcore", 202, 180L));
+        assertFalse(policy.comparing());
+        assertTrue(policy.canMeasure(900_100L));
+        assertEquals(QuickSpeedPolicy.Decision.RECHECK, policy.measure("Fluxcore", 202, 900_100L));
+    }
+
+    @Test public void healthFailureClearsAnInProgressSpeedComparison() {
+        QuickSpeedPolicy policy = new QuickSpeedPolicy();
+        policy.measure("Aether", 290, 1L);
+        policy.measure("Aether", 300, 2L);
+        assertTrue(policy.comparing());
+        policy.holdAfterHealthFailover(3L);
+        assertFalse(policy.comparing());
+        policy.reset();
+        assertTrue(policy.canMeasure(4L));
+    }
 }
